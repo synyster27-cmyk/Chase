@@ -1,0 +1,84 @@
+workflows:
+  chase91-android-debug:
+    name: Chase '91 - Godot Android Debug APK
+    max_build_duration: 60
+    instance_type: linux_x2
+    environment:
+      java: 17
+    scripts:
+      - name: Extract uploaded Godot ZIP
+        script: |
+          set -e
+          mkdir -p "$CM_BUILD_DIR/unpacked"
+          ZIP_FILE=$(find "$CM_BUILD_DIR" -maxdepth 1 -type f -iname '*.zip' ! -name 'Godot_*' | head -n 1)
+          if [ -z "$ZIP_FILE" ]; then
+            echo 'ERROR: No project ZIP found in repository root.'
+            exit 1
+          fi
+          echo "Using project archive: $ZIP_FILE"
+          unzip -oq "$ZIP_FILE" -d "$CM_BUILD_DIR/unpacked"
+          PROJECT_FILE=$(find "$CM_BUILD_DIR/unpacked" -type f -name project.godot | head -n 1)
+          if [ -z "$PROJECT_FILE" ]; then
+            echo 'ERROR: project.godot was not found inside the uploaded ZIP.'
+            exit 1
+          fi
+          PROJECT_DIR=$(dirname "$PROJECT_FILE")
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$CM_ENV"
+          echo "Godot project found at: $PROJECT_DIR"
+      - name: Install Godot 4.4.1 and Android export templates
+        script: |
+          set -e
+          cd "$CM_BUILD_DIR"
+          BASE="https://github.com/godotengine/godot/releases/download/4.4.1-stable"
+          curl -fL "$BASE/Godot_v4.4.1-stable_linux.x86_64.zip" -o godot.zip
+          curl -fL "$BASE/Godot_v4.4.1-stable_export_templates.tpz" -o templates.tpz
+          unzip -oq godot.zip
+          GODOT_BIN=$(find "$CM_BUILD_DIR" -maxdepth 1 -type f -name 'Godot_v4.4.1-stable_linux.x86_64' | head -n 1)
+          test -n "$GODOT_BIN"
+          chmod +x "$GODOT_BIN"
+          echo "GODOT_BIN=$GODOT_BIN" >> "$CM_ENV"
+          mkdir -p "$HOME/.local/share/godot/export_templates/4.4.1.stable"
+          mkdir -p "$CM_BUILD_DIR/template_unpack"
+          unzip -oq templates.tpz -d "$CM_BUILD_DIR/template_unpack"
+          cp -a "$CM_BUILD_DIR/template_unpack/templates/." "$HOME/.local/share/godot/export_templates/4.4.1.stable/"
+          "$GODOT_BIN" --version
+      - name: Configure Android debug signing
+        script: |
+          set -e
+          test -n "$ANDROID_SDK_ROOT"
+          keytool -genkeypair -v \
+            -keystore "$CM_BUILD_DIR/debug.keystore" \
+            -storepass android -keypass android \
+            -alias androiddebugkey -keyalg RSA -keysize 2048 \
+            -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          mkdir -p "$HOME/.config/godot"
+          cat > "$HOME/.config/godot/editor_settings-4.4.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/java_sdk_path = "${JAVA_HOME}"
+          export/android/android_sdk_path = "${ANDROID_SDK_ROOT}"
+          EOF
+          echo "GODOT_ANDROID_KEYSTORE_DEBUG_PATH=$CM_BUILD_DIR/debug.keystore" >> "$CM_ENV"
+          echo 'GODOT_ANDROID_KEYSTORE_DEBUG_USER=androiddebugkey' >> "$CM_ENV"
+          echo 'GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD=android' >> "$CM_ENV"
+      - name: Import project and check GDScript errors
+        script: |
+          set -o pipefail
+          cd "$PROJECT_DIR"
+          "$GODOT_BIN" --headless --editor --path "$PROJECT_DIR" --import 2>&1 | tee "$CM_BUILD_DIR/godot-import.log"
+          if grep -E 'SCRIPT ERROR|Parse Error|Failed to load script|ERROR:' "$CM_BUILD_DIR/godot-import.log"; then
+            echo 'Godot reported project/script errors during import.'
+            exit 1
+          fi
+      - name: Export Android Debug APK
+        script: |
+          set -e
+          cd "$PROJECT_DIR"
+          mkdir -p build
+          "$GODOT_BIN" --headless --path "$PROJECT_DIR" --export-debug "Android" build/Chase91-debug.apk
+          test -s build/Chase91-debug.apk
+          cp build/Chase91-debug.apk "$CM_BUILD_DIR/Chase91-debug.apk"
+    artifacts:
+      - Chase91-debug.apk
+      - $CM_BUILD_DIR/godot-import.log
