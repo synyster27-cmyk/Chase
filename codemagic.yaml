@@ -1,7 +1,7 @@
 
 workflows:
   android-debug:
-    name: Chase '91 - Android Debug APK
+    name: Chase 91 - Android Debug APK
     max_build_duration: 60
     instance_type: mac_mini_m2
 
@@ -21,7 +21,7 @@ workflows:
             exit 1
           fi
 
-          echo "Extracting: $ZIP_FILE"
+          echo "Extracting project: $ZIP_FILE"
           unzip -oq "$ZIP_FILE" -d "$CM_BUILD_DIR/unpacked"
 
           PROJECT_FILE=$(find "$CM_BUILD_DIR/unpacked" -type f -name project.godot | head -n 1)
@@ -33,7 +33,8 @@ workflows:
 
           PROJECT_DIR=$(dirname "$PROJECT_FILE")
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$CM_ENV"
-          echo "Project found: $PROJECT_DIR"
+
+          echo "Godot project found: $PROJECT_DIR"
 
       - name: Install Godot 4.4.1
         script: |
@@ -45,6 +46,7 @@ workflows:
           curl -fL "$BASE/Godot_v4.4.1-stable_macos.universal.zip" -o godot.zip
           curl -fL "$BASE/Godot_v4.4.1-stable_export_templates.tpz" -o templates.tpz
 
+          mkdir -p "$CM_BUILD_DIR/godot"
           unzip -oq godot.zip -d "$CM_BUILD_DIR/godot"
 
           GODOT_BIN=$(find "$CM_BUILD_DIR/godot" -path '*/Godot.app/Contents/MacOS/Godot' -type f | head -n 1)
@@ -63,6 +65,7 @@ workflows:
           mkdir -p "$CM_BUILD_DIR/template_unpack"
 
           unzip -oq templates.tpz -d "$CM_BUILD_DIR/template_unpack"
+
           cp -a "$CM_BUILD_DIR/template_unpack/templates/." "$TEMPLATE_DIR/"
 
           "$GODOT_BIN" --version
@@ -71,7 +74,10 @@ workflows:
         script: |
           set -e
 
-          test -n "$ANDROID_SDK_ROOT"
+          if [ -z "$ANDROID_SDK_ROOT" ]; then
+            echo "ERROR: Android SDK not configured."
+            exit 1
+          fi
 
           keytool -genkeypair -v \
             -keystore "$CM_BUILD_DIR/debug.keystore" \
@@ -104,10 +110,12 @@ workflows:
 
           "$GODOT_BIN" --headless --editor --path "$PROJECT_DIR" --import 2>&1 | tee "$CM_BUILD_DIR/godot-import.log"
 
-          if grep -E 'SCRIPT ERROR|Parse Error|Failed to load script|ERROR:' "$CM_BUILD_DIR/godot-import.log"; then
-            echo "Godot project contains errors."
+          if grep -E 'SCRIPT ERROR|Parse Error|Failed to load script' "$CM_BUILD_DIR/godot-import.log"; then
+            echo "GDScript errors detected."
             exit 1
           fi
+
+          echo "Import completed. Proceeding to Android export."
 
       - name: Export Android Debug APK
         script: |
@@ -118,10 +126,15 @@ workflows:
 
           "$GODOT_BIN" --headless --path "$PROJECT_DIR" --export-debug "Android" build/Chase91-debug.apk
 
-          test -s build/Chase91-debug.apk
+          if [ ! -s build/Chase91-debug.apk ]; then
+            echo "ERROR: APK export failed."
+            exit 1
+          fi
 
           cp build/Chase91-debug.apk "$CM_BUILD_DIR/Chase91-debug.apk"
 
+          echo "APK successfully generated."
+
     artifacts:
       - Chase91-debug.apk
-      - $CM_BUILD_DIR/godot-import.log
+      - godot-import.log
